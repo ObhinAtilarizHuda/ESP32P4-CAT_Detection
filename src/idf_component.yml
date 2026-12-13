@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.5"
+  espressif/cat_detect: "^0.3.2"
+  espressif/usb_host_uvc: "^2.6.1"

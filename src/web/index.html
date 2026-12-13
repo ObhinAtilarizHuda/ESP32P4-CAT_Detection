@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32-P4 Cat Detection</title>
+<style>
+  :root {
+    --bg: #0b0e13; --panel: #121826; --panel2: #0e1420; --line: #1f2a3a;
+    --txt: #e6edf5; --dim: #8b98ab; --acc: #35d07f; --warn: #f2b134; --bad: #ef4d5a; --blue: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--txt); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header .sub { color: var(--dim); font-size: 12px; }
+  .spacer { flex: 1; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line);
+          border-radius: 999px; font-size: 12px; color: var(--dim); background: var(--panel2); }
+  .chip b { color: var(--txt); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+  .dot.on { background: var(--acc); }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); gap: 14px; padding: 14px 18px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .panel h2 { margin: 0; padding: 10px 14px; font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
+              color: var(--dim); border-bottom: 1px solid var(--line); font-weight: 600; }
+  #stage { position: relative; background: #05070b; display: flex; align-items: center; justify-content: center; min-height: 320px; }
+  #view { max-width: 100%; max-height: 68vh; display: block; image-rendering: auto; }
+  #noVideo { position: absolute; color: var(--dim); font-size: 13px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; }
+  .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; }
+  .card .v { font-size: 20px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .card .s { color: var(--dim); font-size: 11px; margin-top: 2px; }
+  .card.wide { grid-column: span 2; }
+  .card.wide .v { font-size: 14px; font-weight: 500; }
+  .bar { height: 6px; background: #1a2333; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--acc); width: 0%; transition: width .4s; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--line); }
+  select, button { background: var(--panel2); color: var(--txt); border: 1px solid var(--line); border-radius: 7px;
+                   padding: 7px 10px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  button.primary { background: #17492f; border-color: #1d6a43; color: #bff3d6; }
+  button.danger { background: #4a1a20; border-color: #6a1f28; color: #ffd0d4; }
+  #toast { margin-left: auto; color: var(--dim); font-size: 12px; }
+  .legend { color: var(--dim); font-size: 11px; padding: 0 14px 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32-P4 Cat Detection</h1>
+  <span class="sub" id="fwver">fw</span>
+  <span class="spacer"></span>
+  <span class="chip"><span class="dot" id="dot-eth"></span>ETH <b id="eth-chip">-</b></span>
+  <span class="chip"><span class="dot" id="dot-ws"></span>WS <b id="ws-chip">-</b></span>
+  <span class="chip">USB <b id="usb-chip">-</b></span>
+  <span class="chip">Clients <b id="clients-chip">0</b></span>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Live stream &mdash; MJPEG + overlay</h2>
+    <div id="stage">
+      <span id="noVideo">waiting for frames...</span>
+      <canvas id="view" width="640" height="480"></canvas>
+    </div>
+    <div class="legend" id="frameinfo">frame - | size - | det - | age -</div>
+    <div class="controls">
+      <select id="res">
+        <option value="640x480" selected>640x480</option>
+        <option value="320x240">320x240</option>
+        <option value="800x600">800x600</option>
+        <option value="1280x720">1280x720</option>
+        <option value="1920x1080">1920x1080</option>
+      </select>
+      <select id="fps">
+        <option value="30">30 fps</option>
+        <option value="25">25 fps</option>
+        <option value="20">20 fps</option>
+        <option value="15" selected>15 fps</option>
+        <option value="10">10 fps</option>
+        <option value="5">5 fps</option>
+      </select>
+      <button class="primary" id="apply">Apply</button>
+      <button id="start">Start</button>
+      <button class="danger" id="stop">Stop</button>
+      <button id="full">Fullscreen</button>
+      <span id="toast"></span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Performance</h2>
+    <div class="stats">
+      <div class="card"><div class="k">Camera FPS</div><div class="v" id="s-fps-cam">-</div>
+        <div class="s" id="s-cam">-</div></div>
+      <div class="card"><div class="k">Inference FPS</div><div class="v" id="s-fps-inf">-</div>
+        <div class="s" id="s-det">-</div></div>
+      <div class="card"><div class="k">Latency avg</div><div class="v" id="s-lat">-</div>
+        <div class="s" id="s-lat-mm">-</div></div>
+      <div class="card"><div class="k">Model avg</div><div class="v" id="s-model">-</div>
+        <div class="s" id="s-model-mm">-</div>
+        <div class="s" id="s-model-in">-</div></div>
+      <div class="card wide"><div class="k">Pipeline (avg ms)</div>
+        <div class="v" id="s-pipe">-</div></div>
+      <div class="card"><div class="k">CPU core0</div><div class="v" id="s-cpu0">-</div>
+        <div class="bar"><i id="b-cpu0"></i></div>
+        <div class="s" id="s-tasks0">-</div></div>
+      <div class="card"><div class="k">CPU core1</div><div class="v" id="s-cpu1">-</div>
+        <div class="bar"><i id="b-cpu1"></i></div>
+        <div class="s" id="s-tasks1">-</div></div>
+      <div class="card wide"><div class="k">SRAM free / min</div>
+        <div class="v" id="s-sram">-</div>
+        <div class="bar"><i id="b-sram"></i></div></div>
+      <div class="card wide"><div class="k">PSRAM free / total</div>
+        <div class="v" id="s-psram">-</div>
+        <div class="bar"><i id="b-psram"></i></div></div>
+      <div class="card"><div class="k">WS Mbps</div><div class="v" id="s-wsmbps">-</div>
+        <div class="s" id="s-wsf">-</div></div>
+      <div class="card"><div class="k">Drops / skips</div><div class="v" id="s-drops">-</div>
+        <div class="s" id="s-skip">-</div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const cv = $('view'), ctx = cv.getContext('2d', { alpha: false });
+  let ws = null, wsOpen = false, frames = 0, lastT = 0, lastSeq = 0;
+  let gotFrame = false;
+
+  function setText(id, t) { const e = $(id); if (e) e.textContent = t; }
+  function fmtKB(v) { return (v / 1024).toFixed(v >= 1024 * 1024 ? 0 : 1) + ' KB'; }
+  function fmtMB(v) { return (v / (1024 * 1024)).toFixed(1) + ' MB'; }
+
+  function connect() {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { wsOpen = true; $('dot-ws').classList.add('on'); setText('ws-chip', 'connected'); };
+    ws.onclose = () => { wsOpen = false; $('dot-ws').classList.remove('on'); setText('ws-chip', 'down'); setTimeout(connect, 1500); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onmessage = onFrame;
+  }
+
+  function onFrame(ev) {
+    if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 40) return;
+    const b = new DataView(ev.data);
+    if (b.getUint32(0, true) !== 0x50544143) return;
+    const hlen = b.getUint16(6, true);
+    const seq = b.getUint32(8, true);
+    const w = b.getUint16(16, true), h = b.getUint16(18, true);
+    const jlen = b.getUint32(20, true);
+    const ndet = b.getUint8(24), flags = b.getUint8(25);
+    const age = b.getUint16(26, true), inferUs = b.getUint32(28, true);
+    const drops = b.getUint32(36, true);
+    const dets = [];
+    let off = hlen;
+    for (let i = 0; i < ndet; i++) {
+      dets.push({ x: b.getUint16(off, true), y: b.getUint16(off + 2, true),
+                  w: b.getUint16(off + 4, true), h: b.getUint16(off + 6, true),
+                  score: b.getUint16(off + 8, true) / 1000 });
+      off += 10;
+    }
+    if (off + jlen > ev.data.byteLength) return;
+    const blob = new Blob([new Uint8Array(ev.data, off, jlen)], { type: 'image/jpeg' });
+    createImageBitmap(blob).then((img) => {
+      if (!gotFrame) { gotFrame = true; $('noVideo').style.display = 'none'; }
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      ctx.drawImage(img, 0, 0, w, h);
+      img.close && img.close();
+      const detValid = (flags & 1) === 1;
+      if (detValid) {
+        for (const d of dets) {
+          const lw = Math.max(2, Math.round(w / 320));
+          ctx.lineWidth = lw;
+          ctx.strokeStyle = '#35d07f';
+          ctx.strokeRect(d.x, d.y, d.w, d.h);
+          const label = 'cat ' + d.score.toFixed(2) + '  ' + Math.round(inferUs / 1000) + 'ms';
+          ctx.font = '600 ' + Math.max(12, Math.round(w / 50)) + 'px Segoe UI, sans-serif';
+          const tw = ctx.measureText(label).width;
+          const th = Math.max(18, Math.round(w / 40));
+          ctx.fillStyle = 'rgba(15,30,22,0.85)';
+          const ly = Math.max(0, d.y - th);
+          ctx.fillRect(d.x, ly, tw + 12, th);
+          ctx.fillStyle = '#7ef2b0';
+          ctx.fillText(label, d.x + 6, ly + th - 5);
+        }
+      }
+      const now = performance.now();
+      frames++;
+      if (now - lastT >= 1000) {
+        setText('s-fps-cam', (frames * 1000 / (now - lastT)).toFixed(1));
+        frames = 0; lastT = now;
+      }
+      setText('frameinfo', 'frame ' + seq + ' | ' + w + 'x' + h + ' | det ' + (detValid ? ndet : 'stale') +
+              ' | age ' + age + ' ms | bus drops ' + drops);
+    }).catch(() => {});
+    lastSeq = seq;
+  }
+
+  async function stats() {
+    try {
+      const r = await fetch('/stats', { cache: 'no-store' });
+      const j = await r.json();
+      setText('fwver', j.fw + ' ' + j.ver + ' | up ' + j.uptime_s + 's');
+      setText('eth-chip', j.eth.link ? j.eth.speed + ' ' + j.eth.duplex : 'down');
+      $('dot-eth').classList.toggle('on', !!j.eth.link);
+      setText('usb-chip', j.usb.speed);
+      setText('clients-chip', j.ws.clients);
+      setText('s-fps-inf', j.fps.infer.toFixed(1));
+      setText('s-cam', j.cam.w + 'x' + j.cam.h + ' ' + j.cam.format + ' @ ' + j.cam.fps.toFixed(1));
+      setText('s-det', 'det ' + j.det.count + ' | score ' + j.det.score + ' | age ' + j.det.age_ms + ' ms');
+      setText('s-lat', j.ms.lat.toFixed(1) + ' ms');
+      setText('s-lat-mm', 'last ' + j.lat_ms.last.toFixed(1) + ' | max ' + j.lat_ms.max.toFixed(1));
+      setText('s-model', j.model_ms.avg.toFixed(1) + ' ms');
+      setText('s-model-mm', 'last ' + j.model_ms.last.toFixed(1) + ' | min ' + j.model_ms.min.toFixed(1) +
+              ' | max ' + j.model_ms.max.toFixed(1));
+      if (j.model_in) {
+        const mi = j.model_in;
+        setText('s-model-in', 'in ' + mi.w + 'x' + mi.h + ' RGB888' +
+                (mi.ppa ? ' (PPA ' + mi.cw + 'x' + mi.ch + ')' : ' (CPU resize)'));
+      }
+      setText('s-pipe', 'usb ' + j.ms.usbcopy.toFixed(2) + ' | dec ' + j.ms.decode.toFixed(2) +
+              ' | ppa ' + j.ms.ppa.toFixed(2) + ' | pre ' + j.ms.pre.toFixed(2) +
+              ' | model ' + j.ms.model.toFixed(2) + ' | post ' + j.ms.post.toFixed(2) +
+              ' | tx ' + j.ms.tx.toFixed(2));
+      setText('s-cpu0', j.cpu.core0.toFixed(1) + ' %');
+      setText('s-cpu1', j.cpu.core1.toFixed(1) + ' %');
+      $('b-cpu0').style.width = Math.min(100, j.cpu.core0) + '%';
+      $('b-cpu1').style.width = Math.min(100, j.cpu.core1) + '%';
+      if (j.tasks) {
+        setText('s-tasks0', j.tasks.core0);
+        setText('s-tasks1', j.tasks.core1);
+      }
+      setText('s-sram', fmtKB(j.mem.sram_free) + ' / min ' + fmtKB(j.mem.sram_min));
+      $('b-sram').style.width = Math.min(100, 100 * j.mem.sram_free / (512 * 1024)) + '%';
+      setText('s-psram', fmtMB(j.mem.psram_free) + ' / ' + fmtMB(j.mem.psram_total) + ' | memcpy ' +
+              j.mem.psram_bw_mbps.toFixed(0) + ' MB/s');
+      $('b-psram').style.width = (100 * j.mem.psram_free / Math.max(1, j.mem.psram_total)) + '%';
+      setText('s-wsmbps', j.ws.mbps.toFixed(2));
+      setText('s-wsf', j.ws.frames + ' frames | ' + j.ws.errors + ' err');
+      setText('s-drops', j.drop.bus + ' / ' + j.drop.infer_skip);
+      setText('s-skip', 'ws skip ' + j.ws.skip + ' | infer skip ' + j.drop.infer_skip);
+    } catch (e) { /* keep last */ }
+  }
+
+  async function ctl(qs) {
+    try {
+      const r = await fetch('/ctl?' + qs, { cache: 'no-store' });
+      const j = await r.json();
+      setText('toast', j.ok ? 'ok: ' + (qs.startsWith('stop') ? 'stopped' : j.w + 'x' + j.h) : 'error');
+    } catch (e) { setText('toast', 'request failed'); }
+    setTimeout(() => setText('toast', ''), 2500);
+  }
+
+  $('apply').onclick = () => {
+    const [w, h] = $('res').value.split('x');
+    ctl('w=' + w + '&h=' + h + '&fps=' + $('fps').value);
+  };
+  $('start').onclick = $('apply').onclick;
+  $('stop').onclick = () => ctl('stop=1');
+  $('full').onclick = () => {
+    const st = $('stage');
+    if (document.fullscreenElement) document.exitFullscreen();
+    else st.requestFullscreen && st.requestFullscreen();
+  };
+
+  connect();
+  setInterval(stats, 2000);
+  stats();
+})();
+</script>
+</body>
+</html>
